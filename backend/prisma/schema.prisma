@@ -1,0 +1,504 @@
+// Module "Gestion des Abonnements" - Schéma Prisma
+// Basé sur le dictionnaire de données du rapport (chapitre 3.3.3)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum DureeOffre {
+  Mensuel
+  Trimestriel
+  Annuel
+}
+
+enum StatutOffre {
+  Actif
+  Archive
+}
+
+enum TypeRemise {
+  Pourcentage
+  MontantFixe
+}
+
+enum ConditionApplication {
+  PremiereSouscription
+  OperationLimitee
+  PalierFidelite
+}
+
+enum PalierFidelite {
+  Standard
+  Bronze
+  Argent
+  Or
+}
+
+enum Portee {
+  Nationale
+  Ciblee
+}
+
+enum TypeZone {
+  Geographique
+  Secteur
+}
+
+enum StatutSuperviseur {
+  Actif
+  Inactif
+}
+
+enum StatutGestionnaire {
+  Actif
+  Inactif
+  Stagiaire
+}
+
+enum VoieAcces {
+  Directe
+  Spontanee
+  Cooptation
+}
+
+enum StatutCandidature {
+  EnPrefiltrage
+  Recevable
+  Bloquee
+  Acceptee
+  Refusee
+  Ajournee
+}
+
+enum StatutAffectation {
+  Affectee
+  EnAttente
+  Exceptionnelle
+}
+
+enum StatutDemande {
+  EnAttentePaiement
+  Expiree
+  Validee
+}
+
+enum ModePaiement {
+  EnLigne
+  HorsLigne
+}
+
+enum StatutConfirmationPaiement {
+  Confirme
+  Echoue
+  EnAttente
+}
+
+enum StatutAlerteReconciliation {
+  Ok
+  EcartDetecte
+}
+
+enum StatutAbonnement {
+  Essai
+  EnAttentePaiement
+  Actif
+  Pause
+  RappelEnvoye
+  Grace
+  Expire
+  Annule
+}
+
+enum FormuleAbonnement {
+  Mensuelle
+  Annuelle
+}
+
+enum TypeEvenementNotification {
+  RappelJ3
+  ConfirmationPaiement
+  EchecPaiement
+  ChangementGestionnaire
+  FinEssai
+  FinPause
+  RecompenseParrainage
+  EcartReconciliationDetecte
+  DowngradeApplique
+  ZoneSatureeSignalee
+  // Ajoutés — cf. correction UC-23/24 (évaluation réelle du mentorat) et UC-13 (scission de
+  // zone saturée) : jusqu'ici ni le stagiaire/mentor ni les superviseurs n'étaient notifiés
+  // de l'issue d'une évaluation de mentorat ou d'une scission de zone.
+  CertificationGestionnaire
+  ProlongationMentorat
+  ZoneScindee
+  // UC-23/24 (rapport p.16) — troisième issue possible : « clos sans récompense » après une
+  // seconde évaluation toujours insuffisante (la prolongation n'est accordée qu'une fois).
+  MentoratClosSansCertification
+}
+
+enum CanalNotification {
+  Email
+  SMS
+  Push
+}
+
+enum StatutEnvoiNotification {
+  Envoyee
+  Echouee
+}
+
+model TypeAbonnement {
+  id                String          @id @default(uuid())
+  nom               String          @unique
+  description       String
+  avantages         String[]
+  duree             DureeOffre
+  statut            StatutOffre     @default(Actif)
+  essaiGratuitJours Int?
+
+  historiquePrix    HistoriquePrix[]
+  demandes          DemandeAbonnement[]
+  abonnements       Abonnement[]
+  abonnementsPlanifies Abonnement[]    @relation("AbonnementTypePlanifie")
+  abonnementsGroupes AbonnementGroupe[]
+
+  @@map("type_abonnement")
+}
+
+model HistoriquePrix {
+  id               String         @id @default(uuid())
+  typeAbonnementId String
+  typeAbonnement   TypeAbonnement @relation(fields: [typeAbonnementId], references: [id])
+  montant          Decimal        @db.Decimal(10, 2)
+  devise           String         @db.VarChar(3)
+  dateDebutValidite DateTime
+  dateFinValidite  DateTime?
+
+  @@map("historique_prix")
+}
+
+model Promotion {
+  id                     String                @id @default(uuid())
+  typeRemise             TypeRemise
+  valeur                 Decimal               @db.Decimal(10, 2)
+  dateDebut              DateTime
+  dateFin                DateTime
+  conditionApplication   ConditionApplication
+  codePromo              String?               @unique
+  palierFideliteRequis   PalierFidelite?
+  portee                 Portee
+
+  @@map("promotion")
+}
+
+model Zone {
+  id             String   @id @default(uuid())
+  nom            String
+  type           TypeZone
+  seuilSaturation Int
+
+  // Portefeuille de bénéficiaires rattachés à cette zone (cf. UC-13 — comptage réel
+  // des bénéficiaires par zone pour détecter un dépassement du seuil de saturation).
+  beneficiaires  Beneficiaire[]
+
+  @@map("zone")
+}
+
+model Administrateur {
+  id       String @id @default(uuid())
+  identite String
+
+  @@map("administrateur")
+}
+
+model Superviseur {
+  id       String            @id @default(uuid())
+  identite String
+  statut   StatutSuperviseur @default(Actif)
+
+  gestionnaires Gestionnaire[]
+
+  @@map("superviseur")
+}
+
+model Gestionnaire {
+  id              String             @id @default(uuid())
+  identite        String
+  statut          StatutGestionnaire @default(Stagiaire)
+  dateCreation    DateTime           @default(now())
+  superviseurId   String?
+  superviseur     Superviseur?       @relation(fields: [superviseurId], references: [id])
+  mentorId        String?
+  mentor          Gestionnaire?      @relation("Mentorat", fields: [mentorId], references: [id])
+  filleuls        Gestionnaire[]     @relation("Mentorat")
+  dateFinMentorat DateTime?
+  // Correction (gap confirmé contre le rapport, UC-23/24 p.16 : « ... est certifié ... et le
+  // mentor reçoit une récompense, ou le mentorat est prolongé une fois, ou clos sans
+  // récompense »). Sans ce compteur, rien ne distinguait une première évaluation insuffisante
+  // (→ prolongation) d'une seconde (→ clôture sans récompense) : le mentorat pouvait être
+  // prolongé indéfiniment.
+  nbProlongationsMentorat Int      @default(0)
+  // Cumul des récompenses créditées à ce gestionnaire en tant que mentor (une par stagiaire
+  // certifié sous sa supervision). Même pattern que Parrainage.recompense.
+  recompenseMentoratTotale Decimal @default(0) @db.Decimal(10, 2)
+  // Région opérationnelle du gestionnaire, comparée à CandidatureGestionnaire.regionCandidat
+  // pour l'aiguillage géographique indépendant (UC-09 : affectation hors région du candidat).
+  region          String?
+
+  @@map("gestionnaire")
+}
+
+model Beneficiaire {
+  id                     String          @id @default(uuid())
+  palierFidelite         PalierFidelite  @default(Standard)
+  gestionnaireRattacheId String?
+  // Zone géographique/secteur du bénéficiaire (cf. UC-13, dictionnaire Zone §3.3.3).
+  zoneId                 String?
+  zone                   Zone?           @relation(fields: [zoneId], references: [id])
+
+  @@map("beneficiaire")
+}
+
+model CandidatureGestionnaire {
+  id                     String            @id @default(uuid())
+  beneficiaireId         String
+  voieAcces              VoieAcces
+  gestionnaireCooptantId String?
+  dateDepot              DateTime          @default(now())
+  statut                 StatutCandidature @default(EnPrefiltrage)
+  scoreGlobal            Int?
+  regionCandidat         String
+
+  notes       NoteCandidature[]
+  affectations AffectationCandidature[]
+
+  @@map("candidature_gestionnaire")
+}
+
+model NoteCandidature {
+  id             String                  @id @default(uuid())
+  candidatureId  String
+  candidature    CandidatureGestionnaire @relation(fields: [candidatureId], references: [id])
+  critere        String
+  noteBrute      Decimal                 @db.Decimal(5, 2)
+  poids          Decimal                 @db.Decimal(5, 2)
+  noteFinale     Decimal                 @db.Decimal(5, 2)
+
+  @@map("note_candidature")
+}
+
+model AffectationCandidature {
+  id                   String                  @id @default(uuid())
+  candidatureId        String
+  candidature          CandidatureGestionnaire @relation(fields: [candidatureId], references: [id])
+  gestionnaireTraitantId String?
+  dateAffectation      DateTime                @default(now())
+  motif                String
+  statut               StatutAffectation
+  // Renseigné par validerAffectationExceptionnelle() lorsqu'un Superviseur (ou un
+  // Administrateur) statue sur une affectation Exceptionnelle (cf. §3.7 : « valide les
+  // affectations exceptionnelles »). dateValidation et commentaireValidation tracent
+  // respectivement quand et pourquoi, en plus de qui (validationAdminId).
+  validationAdminId    String?
+  dateValidation       DateTime?
+  commentaireValidation String?
+
+  @@map("affectation_candidature")
+}
+
+/// Types d'acteurs pouvant produire une entrée du journal d'audit générique (cf. JournalAudit).
+enum TypeActeurAudit {
+  Gestionnaire
+  Superviseur
+  Administrateur
+  Systeme
+}
+
+/// Journal d'audit générique (cf. §3.7 : « toute action de gestionnaire, superviseur ou
+/// administrateur est historisée (auteur, horodatage, motif) »). Avant cette table, seules
+/// quelques entités portaient déjà leur propre motif/date (AffectationCandidature,
+/// Reconciliation...) ; toutes les autres actions de gestion (création/modification d'un type
+/// d'offre, certification d'un gestionnaire, réaffectation de portefeuille, etc.) n'avaient
+/// aucune trace systématique de leur auteur. Ce journal les couvre toutes, sans dupliquer les
+/// champs motif/date déjà portés par certaines entités métier.
+model JournalAudit {
+  id         String          @id @default(uuid())
+  acteurId   String
+  typeActeur TypeActeurAudit
+  action     String
+  cibleType  String
+  cibleId    String?
+  motif      String?
+  horodatage DateTime        @default(now())
+
+  @@map("journal_audit")
+  @@index([cibleType, cibleId])
+  @@index([acteurId])
+}
+
+model DemandeAbonnement {
+  id                    String            @id @default(uuid())
+  beneficiaireId        String
+  typeAbonnementId      String
+  typeAbonnement        TypeAbonnement    @relation(fields: [typeAbonnementId], references: [id])
+  promotionAppliqueeId  String?
+  montantFinal          Decimal           @db.Decimal(10, 2)
+  statut                StatutDemande     @default(EnAttentePaiement)
+  dateCreation          DateTime          @default(now())
+  dateExpirationDemande DateTime
+  gestionnaireRattacheId String?
+
+  paiements Paiement[]
+
+  @@map("demande_abonnement")
+}
+
+model Paiement {
+  id                     String                     @id @default(uuid())
+  demandeId              String
+  demande                DemandeAbonnement          @relation(fields: [demandeId], references: [id])
+  mode                   ModePaiement
+  montant                Decimal                    @db.Decimal(10, 2)
+  methode                String
+  gestionnaireEncaisseurId String?
+  dateEncaissement       DateTime                   @default(now())
+  geolocalisationLat     Float?
+  geolocalisationLng     Float?
+  recuNumeriqueRef       String?
+  statutConfirmation     StatutConfirmationPaiement @default(EnAttente)
+
+  @@map("paiement")
+}
+
+model Reconciliation {
+  id              String                     @id @default(uuid())
+  date            DateTime
+  gestionnaireId  String
+  montantDeclare  Decimal                    @db.Decimal(10, 2)
+  montantValide   Decimal                    @db.Decimal(10, 2)
+  ecart           Decimal                    @db.Decimal(10, 2)
+  statutAlerte    StatutAlerteReconciliation
+
+  @@map("reconciliation")
+}
+
+model Abonnement {
+  id               String            @id @default(uuid())
+  beneficiaireId   String
+  typeAbonnementId String
+  typeAbonnement   TypeAbonnement    @relation(fields: [typeAbonnementId], references: [id])
+  // UC-22 — type cible d'un downgrade planifié, appliqué par l'ordonnanceur à l'échéance
+  typeAbonnementIdPlanifie String?
+  typeAbonnementPlanifie   TypeAbonnement? @relation("AbonnementTypePlanifie", fields: [typeAbonnementIdPlanifie], references: [id])
+  dateDebut        DateTime?
+  dateExpiration   DateTime?
+  statut           StatutAbonnement  @default(Essai)
+  formule          FormuleAbonnement
+  engagement       Boolean           @default(false)
+
+  pauses PauseAbonnement[]
+
+  @@map("abonnement")
+}
+
+model PauseAbonnement {
+  id             String     @id @default(uuid())
+  abonnementId   String
+  abonnement     Abonnement @relation(fields: [abonnementId], references: [id])
+  dateDebut      DateTime
+  dureeJours     Int
+  dateFinPrevue  DateTime
+
+  @@map("pause_abonnement")
+}
+
+model PointsFidelite {
+  id             String         @id @default(uuid())
+  beneficiaireId String         @unique
+  solde          Int            @default(0)
+  palierActuel   PalierFidelite @default(Standard)
+
+  @@map("points_fidelite")
+}
+
+model CodeParrainage {
+  code           String    @id @db.VarChar(12)
+  beneficiaireId String    @unique
+  dateCreation   DateTime  @default(now())
+
+  parrainages Parrainage[]
+
+  @@map("code_parrainage")
+}
+
+model Parrainage {
+  id              String          @id @default(uuid())
+  codeId          String
+  code            CodeParrainage  @relation(fields: [codeId], references: [code])
+  filleulId       String          @unique
+  dateValidation  DateTime?
+  recompense      Decimal?        @db.Decimal(10, 2)
+
+  @@map("parrainage")
+}
+
+model AbonnementGroupe {
+  id                String         @id @default(uuid())
+  payeurPrincipalId String
+  typeAbonnementId  String
+  typeAbonnement    TypeAbonnement @relation(fields: [typeAbonnementId], references: [id])
+  nbPlaces          Int
+
+  membres MembreGroupe[]
+
+  @@map("abonnement_groupe")
+}
+
+model MembreGroupe {
+  id                      String           @id @default(uuid())
+  abonnementGroupeId      String
+  abonnementGroupe        AbonnementGroupe @relation(fields: [abonnementGroupeId], references: [id])
+  beneficiaireSecondaireId String
+  dateAjout               DateTime         @default(now())
+
+  @@map("membre_groupe")
+}
+
+model Notification {
+  id             String                     @id @default(uuid())
+  destinataireId String
+  typeEvenement  TypeEvenementNotification
+  canal          CanalNotification
+  dateEnvoi      DateTime                   @default(now())
+  statutEnvoi    StatutEnvoiNotification
+
+  @@map("notification")
+}
+
+
+enum RoleCompte {
+  Administrateur
+  Superviseur
+  // Phase 1 (sécurisation du login) : extension de CompteAcces aux deux profils de
+  // l'application mobile, jusqu'ici non vérifiés côté serveur (cf. POST /v1/dev/token).
+  Beneficiaire
+  Gestionnaire
+}
+
+model CompteAcces {
+  id           String     @id @default(uuid())
+  email        String     @unique
+  motDePasse   String
+  nomComplet   String
+  role         RoleCompte
+  acteurId     String     @unique
+  actif        Boolean    @default(true)
+  dateCreation DateTime   @default(now())
+
+  @@map("compte_acces")
+}

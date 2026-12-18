@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+build/
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.gradle/
+android/.gradle/
+ios/Pods/
+coverage/
+.idea/
+.vscode/
+*.log

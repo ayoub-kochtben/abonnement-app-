@@ -1,0 +1,4 @@
+# Ce fichier est automatiquement généré par Prisma.
+# Veillez à ne pas l'éditer manuellement en temps normal.
+
+provider = "postgresql"
